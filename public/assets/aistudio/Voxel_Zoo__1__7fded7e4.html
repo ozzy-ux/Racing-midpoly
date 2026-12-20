@@ -1,0 +1,452 @@
+<!doctype html><html lang="en"><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>Voxel Zoo</title>
+<meta name="claude:search" content="A Three.js scene of ten colorful two-legged voxel animal characters standing side by side: fox, penguin, duck, elephant, frog, pig, turtle, lion, rabbit and bear. They share one humanoid rig, blink, and can switch pixel facial expressions (happy, surprised, angry, sad, sleepy, wink) and actions (walk, wave, dance, drive a little voxel car, jump). Tapping one zooms the camera onto it. Crossy Road or Minecraft style character lineup.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&display=swap">
+<style>
+/* Layout: full-bleed 3D stage, floating title top, control dock at the bottom. Single deliberate light look. */
+:root{
+  --sky:#DCE5EF; --ink:#1B2233; --muted:#5B6580; --panel:rgba(255,255,255,.8); --line:rgba(27,34,51,.13); --on:#1B2233; --onText:#FFFFFF;
+  --display:"Fredoka",system-ui,sans-serif; --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+html,body{height:100%}
+body{background:var(--sky);color:var(--ink);font-family:var(--display);overflow:hidden}
+#stage{position:fixed;inset:0}
+#stage canvas{display:block;width:100%;height:100%;outline:none}
+.top{position:fixed;top:calc(env(safe-area-inset-top,0px) + 14px);right:0;left:0;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));
+  pointer-events:none}
+.top h1{margin:0;font-size:clamp(22px,3vw,30px);font-weight:700;letter-spacing:-.01em;text-wrap:balance}
+.top p{margin:2px 0 0;color:var(--muted);font-size:13px}
+.labels{position:fixed;inset:0;pointer-events:none}
+.lbl{position:absolute;transform:translate(-50%,0);background:var(--panel);backdrop-filter:blur(6px);
+  border:1px solid var(--line);border-radius:999px;padding:2px 10px;font-size:12px;font-weight:600;white-space:nowrap;transition:transform .15s,background .15s}
+.lbl.on{transform:translate(-50%,0) scale(1.12);background:var(--on);color:var(--onText);border-color:var(--on)}
+.dock{position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom,0px) + 12px);display:flex;justify-content:center;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.panel{background:var(--panel);backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:16px;padding:10px 12px;
+  display:grid;gap:8px;max-width:100%;min-width:0}
+.row{display:flex;align-items:center;gap:6px;overflow-x:auto;scrollbar-width:none;min-width:0}
+.row::-webkit-scrollbar{display:none}
+.row .k{flex:0 0 auto;font-size:12px;color:var(--muted);width:48px}
+.btn{flex:0 0 auto;font:inherit;font-size:13px;font-weight:500;color:var(--ink);background:transparent;border:1px solid var(--line);
+  border-radius:999px;padding:4px 11px;cursor:pointer;white-space:nowrap}
+.btn:hover{border-color:var(--ink)}
+.btn:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.btn[aria-pressed="true"]{background:var(--on);color:var(--onText);border-color:var(--on)}
+.target{display:flex;align-items:center;gap:8px;min-height:26px}
+.target b{font-size:15px;font-weight:600}
+.chips{display:flex;gap:3px}
+.chip{width:16px;height:16px;border-radius:4px;border:1px solid rgba(0,0,0,.12)}
+.hex{font-family:var(--mono);font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media (max-width:520px){.top p{font-size:12px}.lbl{font-size:11px;padding:1px 7px}.btn{font-size:12px;padding:4px 9px}.row .k{width:42px}}
+</style>
+
+<div id="stage"></div>
+<div class="labels" id="labels"></div>
+<header class="top">
+  <h1>Voxel Zoo</h1>
+  <p>Tap an animal to select it · with nothing selected, buttons apply to everyone</p>
+</header>
+<div class="dock"><div class="panel">
+  <div class="target" id="target"></div>
+  <div class="row" id="exprRow"><span class="k">Face</span></div>
+  <div class="row" id="actRow"><span class="k">Action</span></div>
+</div></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+(function(){
+const DARK=0x1E1720, WHITE=0xFFFFFF, TEAR=0x5EC8FF, TONGUE=0xFF6F91, BLUSH=0xFF8FA3, ZCOL=0x3B4A7A;
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* ---------- shared humanoid rig (voxel coords: x right, y up, z toward camera) ----------
+   legs  y0-3   body y4-9   arms y5-9 (hands y5)   head y10-17, face on z=3            */
+const PIVOT={legL:[-2,4,0],legR:[2,4,0],body:[0,4,0.5],armL:[-4,9.5,0],armR:[4,9.5,0],head:[0,10,0.5]};
+const PARENT={legL:null,legR:null,body:null,armL:'body',armR:'body',head:'body'};
+
+function build(make,pal){
+  const parts={};
+  const put=(p,x,y,z,c)=>{(parts[p]||(parts[p]=new Map())).set(x+','+y+','+z,c);};
+  const F=(p,x0,x1,y0,y1,z0,z1,c)=>{for(let x=x0;x<=x1;x++)for(let y=y0;y<=y1;y++)for(let z=z0;z<=z1;z++)put(p,x,y,z,c);};
+  const E=(p,x0,x1,y0,y1,z0,z1)=>{if(!parts[p])return;for(let x=x0;x<=x1;x++)for(let y=y0;y<=y1;y++)for(let z=z0;z<=z1;z++)parts[p].delete(x+','+y+','+z);};
+  // mirrored fill: legs/arms go to their L/R part, everything else stays in the same part
+  const S=(p,x0,x1,y0,y1,z0,z1,c)=>{
+    const lr=(p==='leg'||p==='arm');
+    F(lr?p+'L':p,x0,x1,y0,y1,z0,z1,c); F(lr?p+'R':p,-1-x1,-1-x0,y0,y1,z0,z1,c);
+  };
+  const base=o=>{
+    S('leg',-3,-2,0,3,-1,1,o.legs); S('leg',-3,-2,0,0,-1,2,o.feet);
+    F('body',-3,2,4,9,-2,2,o.fur);
+    S('arm',-5,-4,5,9,-1,0,o.fur); S('arm',-5,-4,5,5,-1,0,o.hands);
+    F('head',-4,3,10,17,-3,3,o.fur);
+  };
+  make({F,S,E,base},pal);
+  return parts;
+}
+
+const ANIMALS=[
+ {name:'Fox',expr:'happy',pal:{orange:0xFF6B1A,white:0xFFF4E6,boot:0x3A2A2E},face:{mz:5},make:({F,S,base},p)=>{
+   base({fur:p.orange,legs:p.orange,feet:p.boot,hands:p.boot});
+   S('leg',-3,-2,0,1,-1,2,p.boot);
+   F('body',-2,1,4,8,2,2,p.white);
+   F('body',-2,1,4,7,-6,-3,p.orange); F('body',-2,1,4,7,-8,-7,p.white);
+   S('head',-4,-3,10,11,3,3,p.white);
+   F('head',-2,1,10,12,4,5,p.white); F('head',-1,0,12,12,6,6,DARK);
+   S('head',-4,-2,18,20,-1,0,p.orange); S('head',-4,-2,20,20,-1,0,p.boot); S('head',-3,-3,18,19,0,0,p.white);
+ }},
+ {name:'Penguin',expr:'surprised',pal:{navy:0x1F2F6B,belly:0xF5F7FF,beak:0xFF9F1C},make:({F,S,base},p)=>{
+   base({fur:p.navy,legs:p.navy,feet:p.beak,hands:p.navy});
+   F('body',-2,1,4,9,2,2,p.belly);
+   F('head',-3,2,10,16,3,3,p.belly); F('head',-1,0,17,17,3,3,p.navy);
+   F('head',-1,0,12,12,4,5,p.beak);
+   F('body',-1,0,4,5,-3,-3,p.navy);
+ }},
+ {name:'Duck',expr:'wink',pal:{yellow:0xFFD23F,wing:0xF2B705,beak:0xFF7A1A},face:{mz:6},make:({F,S,base},p)=>{
+   base({fur:p.yellow,legs:p.beak,feet:p.beak,hands:p.wing});
+   S('arm',-5,-4,6,9,-1,0,p.wing);
+   F('head',-2,1,10,12,4,6,p.beak);
+   F('head',-1,0,18,19,-1,0,p.yellow);
+   F('body',-2,1,4,6,-4,-3,p.yellow); F('body',-1,0,6,7,-4,-4,p.yellow);
+ }},
+ {name:'Elephant',expr:'neutral',pal:{violet:0x8C7CF0,ear:0xFF8FC7,tusk:0xFFF8E8},make:({F,S,base},p)=>{
+   base({fur:p.violet,legs:p.violet,feet:0x6E5FD6,hands:p.violet});
+   S('head',-7,-5,10,16,-1,0,p.violet); S('head',-6,-5,11,15,0,0,p.ear);
+   F('head',-1,0,12,13,4,6,p.violet); F('head',-1,0,12,13,7,7,0x6E5FD6);
+   S('head',-3,-3,11,11,4,5,p.tusk);
+   F('body',-1,0,5,7,-3,-3,p.violet);
+ }},
+ {name:'Frog',expr:'happy',pal:{green:0x4CC94C,belly:0xC8F27A,dark:0x1E6B2E},face:{ey:16,ez:1,my:11},make:({F,S,E,base},p)=>{
+   base({fur:p.green,legs:p.green,feet:p.belly,hands:p.belly});
+   S('leg',-4,-1,0,0,-1,3,p.belly);
+   F('body',-2,1,4,8,2,2,p.belly);
+   E('head',-4,3,16,17,2,3);
+   S('head',-4,-2,16,19,-1,1,p.green); S('head',-4,-2,16,19,1,1,WHITE);
+   S('head',-4,-4,11,11,3,3,0xFF8FA3);
+ }},
+ {name:'Pig',expr:'sleepy',pal:{pink:0xFF8DB4,dark:0xE5578A,hoof:0x8E3B5A},make:({F,S,base},p)=>{
+   base({fur:p.pink,legs:p.pink,feet:p.hoof,hands:p.dark});
+   F('head',-3,2,12,13,4,4,p.dark); S('head',-2,-2,12,13,4,4,p.hoof);
+   S('head',-4,-3,18,19,-1,0,p.dark); S('head',-4,-3,18,18,1,1,p.dark);
+   F('body',-1,0,6,7,-3,-3,p.dark);
+ }},
+ {name:'Turtle',expr:'sad',pal:{shell:0x14B8A6,dark:0x0B7A70,skin:0xA3D94A},make:({F,S,base},p)=>{
+   base({fur:p.skin,legs:p.skin,feet:0x7DB834,hands:0x7DB834});
+   F('body',-2,1,4,8,2,2,0xF3E39A);
+   F('body',-4,3,4,10,-4,-3,p.shell); F('body',-4,3,10,10,-4,-3,0x9FE8D8); F('body',-4,3,4,4,-4,-3,0x9FE8D8);
+   S('body',-3,-2,8,9,-4,-4,p.dark); S('body',-3,-2,5,6,-4,-4,p.dark); F('body',-1,0,6,8,-5,-5,p.dark);
+ }},
+ {name:'Lion',expr:'angry',pal:{gold:0xF2A93B,mane:0xC2410C,cream:0xFFE7B8},face:{mz:4},make:({F,S,base},p)=>{
+   base({fur:p.gold,legs:p.gold,feet:p.cream,hands:p.cream});
+   F('head',-6,5,10,19,-2,1,p.mane);
+   F('head',-2,1,10,12,4,4,p.cream); F('head',-1,0,12,12,5,5,DARK);
+   F('body',-1,0,5,5,-6,-3,p.gold); F('body',-1,0,4,6,-8,-7,p.mane);
+ }},
+ {name:'Rabbit',expr:'surprised',pal:{fur:0xF8F4EC,pink:0xFF9EC0,paw:0xE8DFD0},make:({F,S,base},p)=>{
+   base({fur:p.fur,legs:p.fur,feet:p.paw,hands:p.paw});
+   S('head',-3,-2,18,25,-1,0,p.fur); S('head',-2,-2,19,24,0,0,p.pink);
+   F('head',-1,0,12,12,4,4,p.pink);
+   S('head',-4,-4,11,12,3,3,p.pink);
+   F('body',-2,1,4,6,-4,-3,WHITE);
+ }},
+ {name:'Bear',expr:'happy',pal:{brown:0x7A4A2E,tan:0xD9A066,nose:0x22191F},face:{mz:4},make:({F,S,base},p)=>{
+   base({fur:p.brown,legs:p.brown,feet:p.tan,hands:p.tan});
+   F('body',-2,1,4,8,2,2,p.tan);
+   F('head',-2,1,10,12,4,4,p.tan); F('head',-1,0,12,12,5,5,p.nose);
+   S('head',-4,-3,18,19,-2,-1,p.brown); S('head',-3,-3,18,18,-1,-1,p.tan);
+ }},
+];
+
+/* ---------- facial expressions: pixel plates on the face ----------
+   left eye columns -4..-2 (mirrored to 1..3), mouth columns -2..1.
+   Each expression has its own eye shape, mouth shape and (optionally) extras such as blush or tears,
+   so no two expressions share a mouth and none can be mistaken for a blink.                       */
+const EXPRS=[['neutral','Neutral'],['happy','Happy'],['surprised','Surprised'],['angry','Angry'],['sad','Sad'],['sleepy','Sleepy'],['wink','Wink']];
+const m=x=>-1-x;
+function eyeOpen(ey){return [[-3,ey+1,WHITE],[-2,ey+1,DARK],[-3,ey,DARK],[-2,ey,DARK]];}
+function mirror(px){return px.concat(px.map(([x,y,c])=>[m(x),y,c]));}
+function eyesFor(e,ey){
+  switch(e){
+    // ^ ^ arches
+    case 'happy': return mirror([[-4,ey,DARK],[-3,ey+1,DARK],[-2,ey,DARK]]);
+    // wide eyes + raised brows
+    case 'surprised': return mirror(eyeOpen(ey).concat([[-3,ey+3,DARK],[-2,ey+3,DARK]]));
+    // narrowed eyes under thick brows that slope down toward the nose
+    case 'angry': return mirror([[-3,ey,DARK],[-2,ey,DARK],[-4,ey+3,DARK],[-3,ey+3,DARK],[-3,ey+2,DARK],[-2,ey+2,DARK]]);
+    // open eyes, brows rising toward the middle
+    case 'sad': return mirror(eyeOpen(ey).concat([[-4,ey+2,DARK],[-3,ey+2,DARK],[-2,ey+3,DARK]]));
+    // long closed lids (wider than a blink), plus floating Zs
+    case 'sleepy': return mirror([[-4,ey,DARK],[-3,ey,DARK],[-2,ey,DARK]]);
+    // one open eye, one ^ arch
+    case 'wink': return eyeOpen(ey).concat([[1,ey,DARK],[2,ey+1,DARK],[3,ey,DARK]]);
+    case 'blink': return mirror([[-3,ey,DARK],[-2,ey,DARK]]);
+    default: return mirror(eyeOpen(ey));
+  }
+}
+function mouthFor(e,my){
+  switch(e){
+    // open grin with tongue
+    case 'happy': return [[-2,my+1,DARK],[-1,my+1,DARK],[0,my+1,DARK],[1,my+1,DARK],[-1,my,TONGUE],[0,my,TONGUE]];
+    // round O
+    case 'surprised': return [[-1,my,DARK],[0,my,DARK],[-1,my+1,DARK],[0,my+1,DARK]];
+    // gritted teeth
+    case 'angry': return [[-2,my+1,DARK],[-1,my+1,WHITE],[0,my+1,WHITE],[1,my+1,DARK],[-2,my,DARK],[-1,my,DARK],[0,my,DARK],[1,my,DARK]];
+    // frown
+    case 'sad': return [[-2,my,DARK],[1,my,DARK],[-1,my+1,DARK],[0,my+1,DARK]];
+    // lopsided smirk
+    case 'wink': return [[-2,my,DARK],[-1,my,DARK],[0,my,DARK],[1,my+1,DARK]];
+    // tiny snore dot
+    case 'sleepy': return [[0,my,DARK]];
+    // flat line
+    default: return [[-2,my,DARK],[-1,my,DARK],[0,my,DARK],[1,my,DARK]];
+  }
+}
+// extras drawn on the head's front surface (z=3)
+function fxFor(e,ey,my){
+  switch(e){
+    case 'happy': case 'wink': return mirror([[-4,my+2,BLUSH],[-3,my+2,BLUSH]]);
+    case 'sad': return mirror([[-4,ey-1,TEAR],[-4,ey-2,TEAR]]);
+    default: return [];
+  }
+}
+const BLINKS={neutral:1,surprised:1,sad:1};
+const HEADPOSE={neutral:[0,0],happy:[-0.04,-0.08],surprised:[-0.12,0],angry:[0.1,0],sad:[0.2,0],sleepy:[0.12,0.24],wink:[0,0.12]};
+
+/* ---------- three setup ---------- */
+const stage=document.getElementById('stage');
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.shadowMap.enabled=true; renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+stage.appendChild(renderer.domElement);
+const scene=new THREE.Scene();
+const SKY=0xDCE5EF; scene.background=new THREE.Color(SKY); scene.fog=new THREE.Fog(SKY,280,560);
+const camera=new THREE.PerspectiveCamera(32,1,1,2000);
+const controls=new THREE.OrbitControls(camera,renderer.domElement);
+controls.enableDamping=true; controls.maxPolarAngle=Math.PI*0.48; controls.minDistance=30; controls.maxDistance=600;
+
+scene.add(new THREE.HemisphereLight(0xFFFFFF,0xB7A991,0.74));
+const sun=new THREE.DirectionalLight(0xFFFFFF,0.6);
+sun.position.set(-60,120,90); sun.castShadow=true; sun.shadow.mapSize.set(2048,2048);
+Object.assign(sun.shadow.camera,{left:-140,right:140,top:90,bottom:-90,near:10,far:400}); sun.shadow.bias=-0.0006;
+scene.add(sun);
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(3000,3000),new THREE.MeshLambertMaterial({color:0xC9D4E2}));
+ground.rotation.x=-Math.PI/2; ground.position.y=-1.01; ground.receiveShadow=true; scene.add(ground);
+const platform=new THREE.Mesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshLambertMaterial({color:0xF1F4F9}));
+platform.receiveShadow=true; scene.add(platform);
+
+const cube=new THREE.BoxGeometry(1,1,1), plate=new THREE.BoxGeometry(1,1,0.28), zGeo=new THREE.BoxGeometry(0.92,0.92,0.92);
+const mat=new THREE.MeshLambertMaterial({color:0xffffff});
+function hash(x,y,z){let h=(x*374761393+y*668265263+z*2147483647)|0;h=(h^(h>>>13))*1274126177;return ((h^(h>>>16))>>>0)/4294967295;}
+const M4=new THREE.Matrix4(), COL=new THREE.Color();
+
+function partMesh(cells,pv,seed){
+  const list=[];
+  cells.forEach((c,k)=>{const [x,y,z]=k.split(',').map(Number);
+    const hidden=cells.has((x+1)+','+y+','+z)&&cells.has((x-1)+','+y+','+z)&&cells.has(x+','+(y+1)+','+z)&&cells.has(x+','+(y-1)+','+z)&&cells.has(x+','+y+','+(z+1))&&cells.has(x+','+y+','+(z-1));
+    if(!hidden)list.push([x,y,z,c]);});
+  const mesh=new THREE.InstancedMesh(cube,mat,list.length);
+  list.forEach(([x,y,z,c],j)=>{M4.makeTranslation(x+0.5-pv[0],y+0.5-pv[1],z+0.5-pv[2]);mesh.setMatrixAt(j,M4);
+    COL.setHex(c).multiplyScalar(0.93+hash(x+seed,y,z)*0.1);mesh.setColorAt(j,COL);});
+  mesh.castShadow=true; mesh.receiveShadow=true; return mesh;
+}
+function plateMesh(px,zLayer){
+  const pv=PIVOT.head, mesh=new THREE.InstancedMesh(plate,mat,px.length);
+  px.forEach(([x,y,c],j)=>{M4.makeTranslation(x+0.5-pv[0],y+0.5-pv[1],zLayer+1+0.14-pv[2]);mesh.setMatrixAt(j,M4);COL.setHex(c);mesh.setColorAt(j,COL);});
+  mesh.visible=false; return mesh;
+}
+// a small voxel "Z" for the sleepy expression
+const ZPX=[[0,3],[1,3],[2,3],[3,3],[2,2],[1,1],[0,0],[1,0],[2,0],[3,0]];
+function makeZ(){
+  const mesh=new THREE.InstancedMesh(zGeo,mat,ZPX.length);
+  ZPX.forEach(([x,y],j)=>{M4.makeTranslation(x-1.5,y-1.5,0);mesh.setMatrixAt(j,M4);COL.setHex(ZCOL);mesh.setColorAt(j,COL);});
+  const g=new THREE.Group(); g.add(mesh); g.visible=false; return g;
+}
+
+/* ---------- car: built around the seated animal, colours taken from its palette ---------- */
+function buildCar(a){
+  const cols=Object.values(a.pal), c1=cols[0], c2=cols[1]||0xFFFFFF;
+  const car=new THREE.Group(); car.visible=false;
+  const bx=(w,h,d,x,y,z,c,p)=>{const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),new THREE.MeshLambertMaterial({color:c}));m.position.set(x,y,z);m.castShadow=m.receiveShadow=true;(p||car).add(m);return m;};
+  bx(17,1,22,0,1.5,1,0x2A2F3D);
+  bx(1,2.5,22,-8,3.25,1,c1); bx(1,2.5,22,8,3.25,1,c1);
+  bx(17,3.5,7.5,0,3.75,8.25,c1); bx(5,0.3,7.5,0,5.65,8.25,c2);
+  bx(17,2.5,2,0,3.25,-9,c1); bx(9,2,7,0,2,-1,c2);
+  bx(17,1,1.5,0,1.5,12.5,0xDDE2EA);
+  [-5.5,5.5].forEach(x=>{bx(2,1.5,0.5,x,4,12.1,0xFFF3A0);bx(2,1,0.5,x,3.5,-10.1,0xFF3B3B);});
+  const spin=[],steer=[];
+  [[-9,-5],[9,-5],[-9,9],[9,9]].forEach(([x,z])=>{
+    const st=new THREE.Group(); st.position.set(x,2.5,z); const sp=new THREE.Group(); st.add(sp);
+    const t=new THREE.Mesh(new THREE.CylinderGeometry(2.5,2.5,2,8),new THREE.MeshLambertMaterial({color:0x1B1F2A}));
+    t.rotation.z=Math.PI/2; t.castShadow=true; sp.add(t); bx(2.2,0.9,4,0,0,0,0xE6EAF2,sp);
+    car.add(st); spin.push(sp); if(z>0)steer.push(st);
+  });
+  const swo=new THREE.Group(); swo.position.set(0,7.6,4.6); swo.rotation.x=-0.6; car.add(swo);
+  const swi=new THREE.Group(); swo.add(swi);
+  bx(8,0.7,0.7,0,3,0,0x2A2F3D,swi); bx(8,0.7,0.7,0,-3,0,0x2A2F3D,swi); bx(0.7,6.7,0.7,-4,0,0,0x2A2F3D,swi); bx(0.7,6.7,0.7,4,0,0,0x2A2F3D,swi);
+  car.userData={spin,steer,swi}; return car;
+}
+
+const pickables=[];
+const animals=ANIMALS.map((a,i)=>{
+  const parts=build(a.make,a.pal);
+  const root=new THREE.Group(); scene.add(root);
+  const g={};
+  ['body','legL','legR','armL','armR','head'].forEach(n=>{
+    g[n]=new THREE.Group(); if(parts[n]){const mesh=partMesh(parts[n],PIVOT[n],i*97);g[n].add(mesh);pickables.push(mesh);mesh.userData.idx=i;}
+  });
+  Object.keys(g).forEach(n=>{const par=PARENT[n],pv=PIVOT[n];
+    if(par){const pp=PIVOT[par];g[n].position.set(pv[0]-pp[0],pv[1]-pp[1],pv[2]-pp[2]);g[par].add(g[n]);}
+    else{g[n].position.set(pv[0],pv[1],pv[2]);root.add(g[n]);}
+    g[n].userData.base=g[n].position.clone();
+  });
+  // face
+  const f=Object.assign({ey:14,my:10,ez:3,mz:3},a.face||{});
+  const eyes={},mouth={},fx={};
+  EXPRS.concat([['blink']]).forEach(([e])=>{eyes[e]=plateMesh(eyesFor(e,f.ey),f.ez);g.head.add(eyes[e]);
+    if(e!=='blink'){mouth[e]=plateMesh(mouthFor(e,f.my),f.mz);g.head.add(mouth[e]);
+      const px=fxFor(e,f.ey,f.my); if(px.length){fx[e]=plateMesh(px,3);g.head.add(fx[e]);}}});
+  const zs=[makeZ(),makeZ()]; zs.forEach(z=>g.head.add(z));
+  // width for layout
+  let minx=0,maxx=0;Object.values(parts).forEach(p=>p.forEach((c,k)=>{const x=+k.split(',')[0];minx=Math.min(minx,x);maxx=Math.max(maxx,x+1);}));
+  const obj={name:a.name,pal:a.pal,root,g,eyes,mouth,fx,zs,w:maxx-minx,expr:null,action:'idle',jump:-1,hop:-1,
+    phase:i*0.9,blinkIn:1+hash(i,1,1)*3,blinking:0,baseRy:(hash(i,7,3)-0.5)*0.35};
+  obj.car=buildCar(obj); root.add(obj.car);
+  root.rotation.y=obj.baseRy;
+  setExpr(obj,a.expr);
+  return obj;
+});
+
+function setExpr(a,e){
+  if(a.expr){a.eyes[a.expr].visible=false;a.mouth[a.expr].visible=false;if(a.fx[a.expr])a.fx[a.expr].visible=false;}
+  a.eyes.blink.visible=false; a.blinking=0;
+  a.expr=e; a.eyes[e].visible=true; a.mouth[e].visible=true; if(a.fx[e])a.fx[e].visible=true;
+}
+
+/* ---------- camera: overview, or zoomed onto the selected animal ---------- */
+const home={pos:new THREE.Vector3(),tgt:new THREE.Vector3()};
+let camGoal=null;
+controls.addEventListener('start',()=>{camGoal=null;});
+function focus(a,snap){
+  let pos,tgt;
+  if(!a){pos=home.pos.clone();tgt=home.tgt.clone();}
+  else{
+    const vf=camera.fov*Math.PI/180, hf=2*Math.atan(Math.tan(vf/2)*camera.aspect);
+    const d=Math.max(19/Math.tan(vf/2),15/Math.tan(hf/2));
+    tgt=new THREE.Vector3(a.home.x,8,a.home.z);
+    pos=tgt.clone().add(new THREE.Vector3(0.1,0.3,0.95).normalize().multiplyScalar(d));
+  }
+  if(snap||reduce){camera.position.copy(pos);controls.target.copy(tgt);camGoal=null;controls.update();}
+  else camGoal={pos,tgt};
+}
+
+/* ---------- layout ---------- */
+const GAP=6;
+let selected=null;
+function layout(){
+  const aspect=innerWidth/innerHeight, rows=aspect<0.95?2:1, per=Math.ceil(animals.length/rows), rowDepth=28;
+  let maxW=0;
+  for(let r=0;r<rows;r++){
+    const row=animals.slice(r*per,(r+1)*per);
+    const W=row.reduce((s,a)=>s+Math.max(a.w,10),0)+GAP*(row.length-1); maxW=Math.max(maxW,W);
+    let x=-W/2; const z=rows===1?0:(r===0?-rowDepth/2:rowDepth/2);
+    row.forEach(a=>{const w=Math.max(a.w,10);a.root.position.set(x+w/2,0,z);a.home=a.root.position.clone();x+=w+GAP;});
+  }
+  platform.scale.set(maxW+16,2,rows===1?30:30+rowDepth); platform.position.set(0,-1,0);
+  camera.aspect=aspect; camera.updateProjectionMatrix();
+  const vf=camera.fov*Math.PI/180, hf=2*Math.atan(Math.tan(vf/2)*aspect);
+  const dist=Math.max((maxW+10)/2/Math.tan(hf/2),(rows*30)/2/Math.tan(vf/2))*1.06;
+  const target=new THREE.Vector3(0,rows===1?9:5,0);
+  home.pos.set(dist*0.1,target.y+dist*0.3,dist*0.95); home.tgt.copy(target);
+  focus(selected,true);
+  renderer.setSize(innerWidth,innerHeight);
+}
+
+/* ---------- UI ---------- */
+const hex=n=>'#'+n.toString(16).padStart(6,'0').toUpperCase();
+const labelsEl=document.getElementById('labels'), targetEl=document.getElementById('target');
+animals.forEach(a=>{a.label=document.createElement('div');a.label.className='lbl';a.label.textContent=a.name;labelsEl.appendChild(a.label);});
+const ACTS=[['idle','Idle'],['walk','Walk'],['wave','Wave'],['dance','Dance'],['drive','Drive'],['jump','Jump']];
+const exprBtns={},actBtns={};
+EXPRS.forEach(([k,l])=>{const b=document.createElement('button');b.className='btn';b.type='button';b.id='expr-'+k;b.textContent=l;
+  b.addEventListener('click',()=>{targets().forEach(a=>setExpr(a,k));refresh();});exprBtns[k]=b;document.getElementById('exprRow').appendChild(b);});
+ACTS.forEach(([k,l])=>{const b=document.createElement('button');b.className='btn';b.type='button';b.id='act-'+k;b.textContent=l;
+  b.addEventListener('click',()=>{targets().forEach((a,i)=>{if(k==='jump'){a.jump=-i*0.06;}else a.action=k;});refresh();});actBtns[k]=b;document.getElementById('actRow').appendChild(b);});
+
+const targets=()=>selected?[selected]:animals;
+function select(a){selected=a;focus(a);refresh();}
+function refresh(){
+  const t=targets(), ex=t.every(a=>a.expr===t[0].expr)?t[0].expr:null, ac=t.every(a=>a.action===t[0].action)?t[0].action:null;
+  Object.entries(exprBtns).forEach(([k,b])=>b.setAttribute('aria-pressed',k===ex));
+  Object.entries(actBtns).forEach(([k,b])=>b.setAttribute('aria-pressed',k===ac));
+  animals.forEach(a=>a.label.classList.toggle('on',a===selected));
+  if(selected){const cols=Object.values(selected.pal);
+    targetEl.innerHTML='<b>'+selected.name+'</b><div class="chips">'+cols.map(c=>'<span class="chip" style="background:'+hex(c)+'"></span>').join('')+
+      '</div><span class="hex">'+cols.map(hex).join(' ')+'</span><button class="btn" id="all" type="button">All</button>';
+    document.getElementById('all').onclick=()=>select(null);
+  } else targetEl.innerHTML='<b>All animals</b><span class="hex" style="font-family:inherit">tap one to pick it</span>';
+}
+
+/* ---------- picking ---------- */
+const ray=new THREE.Raycaster(), ptr=new THREE.Vector2(); let down=null;
+function pick(e){const r=renderer.domElement.getBoundingClientRect();ptr.set((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1);
+  ray.setFromCamera(ptr,camera);const h=ray.intersectObjects(pickables,false)[0];return h?animals[h.object.userData.idx]:null;}
+renderer.domElement.addEventListener('pointerdown',e=>{down=[e.clientX,e.clientY];});
+renderer.domElement.addEventListener('pointerup',e=>{if(!down)return;const mv=Math.hypot(e.clientX-down[0],e.clientY-down[1]);down=null;
+  if(mv<6){const a=pick(e);if(a)a.hop=0;select((a&&a!==selected)?a:null);}});
+renderer.domElement.addEventListener('pointermove',e=>{if(e.pointerType==='mouse')renderer.domElement.style.cursor=pick(e)?'pointer':'grab';});
+
+/* ---------- animation ---------- */
+const V=new THREE.Vector3(); let last=performance.now();
+const lerp=(a,b,k)=>a+(b-a)*k;
+function animate(a,t,dt){
+  const g=a.g, s=reduce?0.4:1;
+  let legL=0,legR=0,armLx=0,armRx=0,armLz=-0.06,armRz=0.06,bodyY=0,bodyZ=0,ry=a.baseRy,lift=0,sy=1,sxz=1,roll=0,sp=0,st=0;
+  const ph=t+a.phase;
+  if(a.action==='idle'){bodyY=Math.sin(ph*2.2)*0.08;armLz-=Math.sin(ph*2.2)*0.03;armRz+=Math.sin(ph*2.2)*0.03;}
+  else if(a.action==='walk'){const w=Math.sin(ph*7*s);legL=w*0.65;legR=-w*0.65;armLx=-w*0.6;armRx=w*0.6;bodyY=Math.abs(Math.cos(ph*7*s))*0.5;bodyZ=w*0.04;}
+  else if(a.action==='wave'){armRz=2.6+Math.sin(ph*9*s)*0.35;bodyZ=-0.05;armLz=-0.1;bodyY=Math.sin(ph*2.2)*0.08;}
+  else if(a.action==='dance'){const d=ph*5*s;bodyZ=Math.sin(d)*0.12;bodyY=Math.abs(Math.sin(d))*0.7;armLz=-(1.3+Math.sin(d)*1.0);armRz=1.3-Math.sin(d)*1.0;
+    legL=Math.max(0,Math.sin(d))*0.4;legR=Math.max(0,-Math.sin(d))*0.4;ry=a.baseRy+Math.sin(d*0.5)*0.5;}
+  else if(a.action==='drive'){sp=ph*(reduce?3:14);st=Math.sin(ph*1.3)*0.35;legL=legR=-1.45;armLx=armRx=-1.15;bodyY=Math.sin(sp*0.5)*0.08;bodyZ=st*0.12;lift=Math.abs(Math.sin(sp*0.5))*0.12;roll=Math.sin(ph*0.8)*2.5;ry=a.baseRy*0.3+st*0.3;}
+  // one-shot jump
+  if(a.jump!==-1){a.jump+=dt/0.75;const j=a.jump;
+    if(j<0){} else if(j<0.15){const q=j/0.15;sy=1-0.16*q;sxz=1+0.08*q;}
+    else if(j<0.85){const q=(j-0.15)/0.7;lift=Math.sin(q*Math.PI)*8;sy=1.05;sxz=0.97;armLz=-2.4;armRz=2.4;legL=-0.3;legR=-0.3;}
+    else if(j<1){const q=(j-0.85)/0.15;sy=0.86+0.14*q;sxz=1.06-0.06*q;}
+    else a.jump=-1;}
+  if(a.hop!==-1){a.hop+=dt/0.35;if(a.hop>=1)a.hop=-1;else lift+=Math.sin(a.hop*Math.PI)*1.8;}
+  g.legL.rotation.x=legL; g.legR.rotation.x=legR;
+  g.armL.rotation.x=armLx; g.armR.rotation.x=armRx; g.armL.rotation.z=lerp(g.armL.rotation.z,armLz,0.25); g.armR.rotation.z=lerp(g.armR.rotation.z,armRz,0.25);
+  g.body.position.y=g.body.userData.base.y+bodyY; g.body.rotation.z=bodyZ;
+  a.root.position.y=lift; a.root.position.z=a.home.z+roll; a.root.scale.set(sxz,sy,sxz);
+  const dr=a.action==='drive'; a.car.visible=dr;
+  if(dr){const c=a.car.userData; c.spin.forEach(w=>{w.rotation.x=sp;}); c.steer.forEach(w=>{w.rotation.y=st;}); c.swi.rotation.z=-st*3;} a.root.rotation.y=lerp(a.root.rotation.y,ry,0.1);
+  const hp=HEADPOSE[a.expr]; g.head.rotation.x=lerp(g.head.rotation.x,hp[0]+(a.expr==='sleepy'?Math.sin(t*1.5)*0.04:0),0.1); g.head.rotation.z=lerp(g.head.rotation.z,hp[1],0.1);
+  // floating Zs while sleepy: drift up and to the side, growing then shrinking
+  const zzz=a.expr==='sleepy';
+  a.zs.forEach((z,k)=>{z.visible=zzz; if(!zzz)return;
+    const p=((t+a.phase)*(reduce?0.15:0.4)+k*0.5)%1;
+    z.position.set(5+p*3,8+p*7,1); z.rotation.z=-0.2+p*0.3; z.scale.setScalar(Math.max(Math.sin(p*Math.PI)*(0.42+k*0.12),0.001));});
+  // blinking
+  if(BLINKS[a.expr]){
+    if(a.blinking>0){a.blinking-=dt;if(a.blinking<=0){a.eyes.blink.visible=false;a.eyes[a.expr].visible=true;}}
+    else{a.blinkIn-=dt;if(a.blinkIn<=0){a.blinkIn=2+Math.random()*3.5;a.blinking=0.13;a.eyes.blink.visible=true;a.eyes[a.expr].visible=false;}}
+  }
+}
+function tick(now){
+  const dt=Math.min((now-last)/1000,0.05); last=now; const t=now/1000;
+  if(camGoal){camera.position.lerp(camGoal.pos,0.08);controls.target.lerp(camGoal.tgt,0.08);
+    if(camera.position.distanceTo(camGoal.pos)<0.05&&controls.target.distanceTo(camGoal.tgt)<0.05)camGoal=null;}
+  animals.forEach(a=>{animate(a,t,dt);
+    V.set(0,-1.4,4).applyMatrix4(a.root.matrixWorld);
+    V.y=-1.4; V.project(camera);
+    a.label.style.left=((V.x+1)/2*innerWidth)+'px'; a.label.style.top=((1-V.y)/2*innerHeight+4)+'px'; a.label.hidden=V.z>1;});
+  controls.update(); renderer.render(scene,camera); requestAnimationFrame(tick);
+}
+addEventListener('resize',layout); layout(); refresh(); scene.updateMatrixWorld(); requestAnimationFrame(tick);
+})();
+</script>
+
+</body></html>

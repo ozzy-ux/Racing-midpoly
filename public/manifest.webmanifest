@@ -1,0 +1,10 @@
+{
+  "name": "Aether Circuit",
+  "short_name": "Aether Circuit",
+  "description": "A 3.5 km voxel-style 3D floating sky race track with drivable Voxel Zoo karts.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#090d1e",
+  "theme_color": "#090d1e"
+}

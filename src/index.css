@@ -1,0 +1,118 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  }
+}
+
+.font-display {
+  font-family: 'Oxanium', system-ui, sans-serif;
+}
+
+.font-mono-tabular {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-text-shadow {
+  text-shadow: 0 2px 14px rgba(4, 9, 24, 0.82);
+}
+
+@keyframes rotate-to-landscape {
+  0%, 15% { transform: rotate(0deg); }
+  45%, 70% { transform: rotate(-90deg); }
+  90%, 100% { transform: rotate(0deg); }
+}
+
+.animate-rotate-landscape {
+  animation: rotate-to-landscape 2.6s cubic-bezier(0.45, 0, 0.25, 1) infinite;
+}
+
+@keyframes speed-lines-pulse {
+  0% { transform: scale(1) rotate(0deg); }
+  50% { transform: scale(1.06) rotate(2deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+
+@keyframes countdown-pop {
+  0% { transform: scale(1.55); opacity: 0; }
+  22% { transform: scale(0.94); opacity: 1; }
+  40% { transform: scale(1.02); opacity: 1; }
+  100% { transform: scale(0.92); opacity: 0.92; }
+}
+
+.animate-countdown-pop {
+  animation: countdown-pop 0.85s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes edge-flash-fade {
+  0% { opacity: 0.9; }
+  100% { opacity: 0; }
+}
+
+.edge-flash-overlay {
+  animation: edge-flash-fade 0.5s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.speed-lines-overlay {
+  background: repeating-conic-gradient(
+    from 0deg at 50% 50%,
+    rgba(125, 249, 255, 0.42) 0deg 1.1deg,
+    transparent 1.1deg 9.5deg
+  );
+  -webkit-mask-image: radial-gradient(circle at 50% 50%, transparent 46%, rgba(0, 0, 0, 0.72) 76%, #000 100%);
+  mask-image: radial-gradient(circle at 50% 50%, transparent 46%, rgba(0, 0, 0, 0.72) 76%, #000 100%);
+  animation: speed-lines-pulse 0.16s linear infinite;
+}
+
+/* Custom minimal hairline range slider for track scrub */
+input[type='range'].track-scrubber {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type='range'].track-scrubber::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+input[type='range'].track-scrubber::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: #38e8ff;
+  border: 2px solid #091124;
+  margin-top: -4.5px;
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+input[type='range'].track-scrubber::-webkit-slider-thumb:hover {
+  transform: scale(1.2);
+}
+
+input[type='range'].track-scrubber::-moz-range-track {
+  height: 3px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+input[type='range'].track-scrubber::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: #38e8ff;
+  border: 2px solid #091124;
+}
