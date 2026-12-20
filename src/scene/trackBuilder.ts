@@ -10,7 +10,6 @@ import {
   WORLD_SCALE,
   getTrackMetadata,
 } from './trackMath';
-import { VoxelGrid, meshVoxelGrid } from './voxelMesher';
 import { ProceduralTextureSet } from './textures';
 
 export interface TrackBuildResult {
@@ -21,20 +20,69 @@ export interface TrackBuildResult {
   dispose: () => void;
 }
 
-function buildVoxelGeometry(grid: VoxelGrid, voxelSize: number, unshaded = false): THREE.BufferGeometry {
-  const data = meshVoxelGrid(grid, {
-    voxelSize,
-    enableAO: !unshaded,
-    colorJitter: unshaded ? 0 : 0.045,
-    unshaded,
-  });
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
-  geom.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
-  geom.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
-  geom.setIndex(new THREE.BufferAttribute(data.indices, 1));
-  geom.computeBoundingSphere();
-  return geom;
+/**
+ * Creates a solid faceted hexagonal crystal shard geometry with optional vertical color gradient
+ * (bottom tip darker/saturated -> bright luminous core/tip).
+ */
+function createCrystalShardGeometry(
+  radius: number,
+  height: number,
+  baseHex: number,
+  tipHex: number,
+  inverted = false
+): THREE.BufferGeometry {
+  // Double-ended tapered hexagonal crystal (wider shoulder near base, sharp faceted tip)
+  const raw = new THREE.CylinderGeometry(0.02, radius, height, 6, 1, false);
+  if (inverted) {
+    raw.rotateX(Math.PI);
+  }
+  const g = raw.toNonIndexed();
+  raw.dispose();
+  g.computeVertexNormals();
+
+  const pos = g.getAttribute('position');
+  const col = new Float32Array(pos.count * 3);
+  const cBase = new THREE.Color(baseHex);
+  const cTip = new THREE.Color(tipHex);
+  const cTmp = new THREE.Color();
+  const halfH = height * 0.5;
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
+    const t = inverted
+      ? Math.max(0, Math.min(1, (halfH - y) / height))
+      : Math.max(0, Math.min(1, (y + halfH) / height));
+    cTmp.copy(cBase).lerp(cTip, Math.pow(t, 0.75));
+    col[i * 3] = cTmp.r;
+    col[i * 3 + 1] = cTmp.g;
+    col[i * 3 + 2] = cTmp.b;
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return g;
+}
+
+/**
+ * Assigns a uniform vertex color attribute to any BufferGeometry so varied faceted crystal
+ * shards can share one glowing PBR material cleanly.
+ */
+function tintCrystalGeometry(geom: THREE.BufferGeometry, baseHex: number, tipHex: number): THREE.BufferGeometry {
+  const g = geom.index ? geom.toNonIndexed() : geom.clone();
+  g.computeBoundingBox();
+  const bb = g.boundingBox!;
+  const span = Math.max(0.001, bb.max.y - bb.min.y);
+  const pos = g.getAttribute('position');
+  const col = new Float32Array(pos.count * 3);
+  const cBase = new THREE.Color(baseHex);
+  const cTip = new THREE.Color(tipHex);
+  const cTmp = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const t = Math.max(0, Math.min(1, (pos.getY(i) - bb.min.y) / span));
+    cTmp.copy(cBase).lerp(cTip, t);
+    col[i * 3] = cTmp.r;
+    col[i * 3 + 1] = cTmp.g;
+    col[i * 3 + 2] = cTmp.b;
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return g;
 }
 
 function frameToMatrix(frame: TrackFrame, out = new THREE.Matrix4()): THREE.Matrix4 {
@@ -95,12 +143,14 @@ const BOOST_PAD_FRAG = `
 `;
 
 /**
- * Creates a vibrant emissive PBR material whose glow multiplies by per-vertex color
- * instead of washing everything out to flat white.
+ * Creates a sleek faceted glowing crystal PBR material whose emissive radiance multiplies
+ * by per-vertex color while still catching studio environment specular highlights.
  */
-function createGlowingVoxelMaterial(initialIntensity: number): THREE.MeshLambertMaterial {
-  const mat = new THREE.MeshLambertMaterial({
+function createGlowingCrystalMaterial(initialIntensity: number): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
+    roughness: 0.14,
+    metalness: 0.14,
   });
   mat.userData.glowIntensity = { value: initialIntensity };
   mat.onBeforeCompile = (shader) => {
@@ -727,201 +777,350 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   decalMesh.renderOrder = 2;
   group.add(decalMesh);
 
-  // --- 6. Grand Multi-Tier Voxel Start / Finish Citadel Arch ---
-  const archGroup = new THREE.Group();
-  const gateVoxelSize = 1.6;
-  const gateGrid = new VoxelGrid();
-  const gateGlowGrid = new VoxelGrid();
-
-  // Build towering twin stepped citadel pillars flanking the 22m wide road with buttresses
-  for (const side of [-1, 1]) {
-    const px = side * 10; // ±16m from center
-    for (let y = -6; y <= 18; y++) {
-      const taper =
-        y < -1
-          ? Math.max(1, 3 + Math.floor(y * 0.35))
-          : y > 15
-          ? 1
-          : y > 11
-          ? 2
-          : y <= 2
-          ? 3
-          : 2;
-      for (let dx = -taper; dx <= taper; dx++) {
-        for (let dz = -taper; dz <= taper; dz++) {
-          if (Math.abs(dx) === taper && Math.abs(dz) === taper && y % 2 === 0) continue;
-          const col =
-            y === 1 || y === 11 || y === 15
-              ? 0x7688a6
-              : y < -1
-              ? 0x26314a
-              : y % 4 === 0
-              ? 0x4b5c7d
-              : 0x364463;
-          gateGrid.set(px + dx, y, dz, col);
-        }
-      }
-      // Accent glowing crystal veins on inner & front pillar faces
-      if (y >= 2 && y <= 11 && y % 2 === 0) {
-        const innerCol = side < 0 ? 0x38e8ff : 0xfb7185;
-        gateGlowGrid.set(px - side * 2, y, 0, innerCol);
-        gateGlowGrid.set(px, y, 2, y % 4 === 0 ? 0xfbbf24 : innerCol);
-        gateGlowGrid.set(px, y, -2, y % 4 === 0 ? 0xfbbf24 : innerCol);
-      }
-    }
-    // Outer flying buttress wing extending further outward
-    for (let y = 0; y <= 11; y++) {
-      const reach = Math.round(side * (12 + Math.max(0, (11 - y) * 0.25)));
-      gateGrid.set(reach, y, 0, 0x415273);
-      if (y < 7) {
-        gateGrid.set(reach + side, y, 0, 0x2f3c59);
-      }
-    }
-    // Glowing crown crystal finials & bottom anchor crystal
-    for (let cy = 19; cy <= 22; cy++) {
-      gateGlowGrid.set(px, cy, 0, cy >= 21 ? 0xa5f3fc : side < 0 ? 0x22d3ee : 0xf43f5e);
-    }
-    gateGlowGrid.set(px - 1, 19, 0, side < 0 ? 0x0891b2 : 0xbe123c);
-    gateGlowGrid.set(px + 1, 19, 0, side < 0 ? 0x0891b2 : 0xbe123c);
-    gateGlowGrid.set(px, -7, 0, 0x22d3ee);
-    gateGlowGrid.set(px, -8, 0, 0x67e8f9);
-    gateGlowGrid.set(px, -9, 0, 0xa5f3fc);
-  }
-
-  // Multi-tiered overhead citadel bridge span
-  for (let x = -11; x <= 11; x++) {
-    for (let dz = -2; dz <= 2; dz++) {
-      gateGrid.set(x, 11, dz, Math.abs(dz) === 2 ? 0x5c6e91 : 0x2b3652);
-      if (Math.abs(dz) <= 2) {
-        gateGrid.set(x, 12, dz, Math.abs(dz) === 2 ? 0x475778 : 0x3b4a6c);
-      }
-      if (Math.abs(x) <= 8 && Math.abs(dz) <= 1) {
-        gateGrid.set(x, 13, dz, 0x56678a);
-      }
-      if (Math.abs(x) <= 5 && dz === 0) {
-        gateGrid.set(x, 14, 0, 0x6d7fa3);
-      }
-    }
-    if (x % 2 === 0 && Math.abs(x) <= 8) {
-      gateGlowGrid.set(x, 10, -2, x % 4 === 0 ? 0x38e8ff : 0xfbbf24);
-      gateGlowGrid.set(x, 10, 2, x % 4 === 0 ? 0x38e8ff : 0xfbbf24);
-    }
-  }
-  // Central citadel spire crown with glowing amber-gold crystal core
-  for (let y = 14; y <= 19; y++) {
-    gateGrid.set(0, y, 0, 0x46567a);
-    if (y <= 16) {
-      gateGrid.set(-1, y, 0, 0x364463);
-      gateGrid.set(1, y, 0, 0x364463);
-    }
-  }
-  gateGlowGrid.set(0, 20, 0, 0xf59e0b);
-  gateGlowGrid.set(0, 21, 0, 0xfbbf24);
-  gateGlowGrid.set(0, 22, 0, 0xfef08a);
-
-  const gateStoneGeom = buildVoxelGeometry(gateGrid, gateVoxelSize, false);
-  const gateGlowGeom = buildVoxelGeometry(gateGlowGrid, gateVoxelSize, true);
-  geometries.push(gateStoneGeom, gateGlowGeom);
-
-  const voxVertexMat = new THREE.MeshLambertMaterial({
-    vertexColors: true,
+  // Shared mid-poly architectural landmark PBR materials
+  const landmarkStoneMat = new THREE.MeshStandardMaterial({
+    color: 0x3b4968,
+    roughness: 0.52,
+    metalness: 0.22,
   });
-  const voxGlowMat = createGlowingVoxelMaterial(0.85);
-  materials.push(voxVertexMat, voxGlowMat);
-  emissiveMaterials.push(voxGlowMat);
+  const landmarkSeatMat = new THREE.MeshStandardMaterial({
+    color: 0x5c7096,
+    roughness: 0.44,
+    metalness: 0.1,
+  });
+  const crystalGlowMat = createGlowingCrystalMaterial(0.88);
+  materials.push(landmarkStoneMat, landmarkSeatMat, crystalGlowMat);
+  emissiveMaterials.push(crystalGlowMat);
 
-  const gateMesh = new THREE.Mesh(gateStoneGeom, voxVertexMat);
-  const gateGlowMesh = new THREE.Mesh(gateGlowGeom, voxGlowMat);
-  archGroup.add(gateMesh, gateGlowMesh);
+  const solidCyanMat = new THREE.MeshStandardMaterial({
+    color: 0x38e8ff,
+    emissive: 0x22d3ee,
+    emissiveIntensity: 1.05,
+    roughness: 0.2,
+    metalness: 0.12,
+  });
+  const solidRoseMat = new THREE.MeshStandardMaterial({
+    color: 0xfb7185,
+    emissive: 0xf43f5e,
+    emissiveIntensity: 1.05,
+    roughness: 0.2,
+    metalness: 0.12,
+  });
+  materials.push(solidCyanMat, solidRoseMat);
+  emissiveMaterials.push(solidCyanMat, solidRoseMat);
 
-  // Checkered voxel banner plane spanning front & back faces of the gate
-  const bannerGeom = new THREE.PlaneGeometry(TRACK_WIDTH + 3.5, 4.6);
-  geometries.push(bannerGeom);
-  const bannerMat = new THREE.MeshLambertMaterial({
+  // --- 6. Sculpted Mid-Poly Start / Finish Citadel Gate ---
+  const archGroup = new THREE.Group();
+
+  // Reusable tower pedestal, upper wing pylon, buttress fin, and collar band geometries
+  const gateBaseGeom = new THREE.CylinderGeometry(2.65, 3.65, 8.6, 6);
+  const gateKeelGeom = new THREE.CylinderGeometry(3.45, 0.72, 7.6, 6);
+  const towerShape = new THREE.Shape();
+  towerShape.moveTo(-2.35, 0);
+  towerShape.lineTo(2.35, 0);
+  towerShape.lineTo(1.72, 22.8);
+  towerShape.lineTo(0.85, 25.0);
+  towerShape.lineTo(-1.15, 25.0);
+  towerShape.lineTo(-1.95, 21.8);
+  towerShape.closePath();
+  const towerGeom = new THREE.ExtrudeGeometry(towerShape, {
+    depth: 3.4,
+    bevelEnabled: true,
+    bevelThickness: 0.35,
+    bevelSize: 0.28,
+    bevelSegments: 2,
+  });
+  towerGeom.translate(0, 0, -1.7);
+
+  const wingFinShape = new THREE.Shape();
+  wingFinShape.moveTo(0, 0.6);
+  wingFinShape.lineTo(5.8, 3.8);
+  wingFinShape.lineTo(6.4, 5.2);
+  wingFinShape.lineTo(3.2, 13.8);
+  wingFinShape.lineTo(0, 17.6);
+  wingFinShape.closePath();
+  const wingFinGeom = new THREE.ExtrudeGeometry(wingFinShape, {
+    depth: 1.0,
+    bevelEnabled: true,
+    bevelThickness: 0.16,
+    bevelSize: 0.14,
+    bevelSegments: 2,
+  });
+  wingFinGeom.translate(0, 0, -0.5);
+
+  const collarGeom = new THREE.CylinderGeometry(2.75, 2.75, 0.85, 6);
+  const collarTallGeom = new THREE.CylinderGeometry(2.1, 2.1, 0.75, 6);
+  const veinGeom = new THREE.CapsuleGeometry(0.24, 15.6, 5, 8);
+  const towerAnchorCrysGeom = createCrystalShardGeometry(1.55, 6.4, 0x0891b2, 0xa5f3fc, true);
+  geometries.push(
+    gateBaseGeom,
+    gateKeelGeom,
+    towerGeom,
+    wingFinGeom,
+    collarGeom,
+    collarTallGeom,
+    veinGeom,
+    towerAnchorCrysGeom
+  );
+
+  for (const side of [-1, 1]) {
+    const pGroup = new THREE.Group();
+    const accentMat = side < 0 ? solidCyanMat : solidRoseMat;
+    const baseHex = side < 0 ? 0x0891b2 : 0xbe123c;
+    const tipHex = side < 0 ? 0x67e8f9 : 0xfda4af;
+
+    const base = new THREE.Mesh(gateBaseGeom, landmarkStoneMat);
+    base.position.set(0, -1.8, 0);
+    const keel = new THREE.Mesh(gateKeelGeom, darkAeroMat);
+    keel.position.set(0, -9.8, 0);
+    const anchorCrys = new THREE.Mesh(towerAnchorCrysGeom, crystalGlowMat);
+    anchorCrys.position.set(0, -16.6, 0);
+
+    const tower = new THREE.Mesh(towerGeom, landmarkStoneMat);
+    tower.position.set(0, 2.2, 0);
+    tower.castShadow = true;
+
+    const fin = new THREE.Mesh(wingFinGeom, darkAeroMat);
+    fin.position.set(1.6, 2.0, 0);
+
+    const cLow = new THREE.Mesh(collarGeom, metalTrimMat);
+    cLow.position.set(0, 2.4, 0);
+    const cMid = new THREE.Mesh(collarTallGeom, metalTrimMat);
+    cMid.position.set(0, 15.8, 0);
+    const cTop = new THREE.Mesh(collarTallGeom, metalTrimMat);
+    cTop.position.set(0, 25.0, 0);
+    cTop.scale.set(0.84, 1, 0.84);
+
+    // Glowing vertical energy veins facing track center and front/back
+    const vIn = new THREE.Mesh(veinGeom, accentMat);
+    vIn.position.set(-1.95, 13.0, 0);
+    const vFront = new THREE.Mesh(veinGeom, accentMat);
+    vFront.position.set(0, 13.0, 2.08);
+    vFront.scale.set(0.75, 0.9, 0.75);
+    const vBack = new THREE.Mesh(veinGeom, accentMat);
+    vBack.position.set(0, 13.0, -2.08);
+    vBack.scale.set(0.75, 0.9, 0.75);
+
+    // Faceted crown crystal finial cluster atop each tower
+    const cMainG = createCrystalShardGeometry(1.15, 6.2, baseHex, tipHex, false);
+    const cSideG = createCrystalShardGeometry(0.68, 3.8, baseHex, 0xfef3c7, false);
+    geometries.push(cMainG, cSideG);
+    const cMain = new THREE.Mesh(cMainG, crystalGlowMat);
+    cMain.position.set(0, 28.6, 0);
+    const cL = new THREE.Mesh(cSideG, crystalGlowMat);
+    cL.position.set(-1.05, 27.1, 0.35);
+    cL.rotation.z = 0.28;
+    const cR = new THREE.Mesh(cSideG, crystalGlowMat);
+    cR.position.set(1.05, 27.1, -0.35);
+    cR.rotation.z = -0.28;
+
+    pGroup.add(base, keel, anchorCrys, tower, fin, cLow, cMid, cTop, vIn, vFront, vBack, cMain, cL, cR);
+    pGroup.position.set(side * 15.2, 0, 0);
+    if (side < 0) {
+      pGroup.rotation.y = Math.PI; // positive-determinant mirror toward track center
+    }
+    archGroup.add(pGroup);
+  }
+
+  // Swept curved overhead arch gantry spanning between the twin towers
+  const gantryOuterR = 16.2;
+  const gantryInnerR = 13.6;
+  const gantryBaseY = 16.0;
+  const gantryShape = new THREE.Shape();
+  const gSteps = 28;
+  for (let i = 0; i <= gSteps; i++) {
+    const a = (i / gSteps) * Math.PI;
+    const x = Math.cos(a) * gantryOuterR;
+    const y = gantryBaseY + Math.sin(a) * 3.8;
+    if (i === 0) gantryShape.moveTo(x, y);
+    else gantryShape.lineTo(x, y);
+  }
+  for (let i = gSteps; i >= 0; i--) {
+    const a = (i / gSteps) * Math.PI;
+    const x = Math.cos(a) * gantryInnerR;
+    const y = gantryBaseY - 1.2 + Math.sin(a) * 3.0;
+    gantryShape.lineTo(x, y);
+  }
+  gantryShape.closePath();
+  const gantryGeom = new THREE.ExtrudeGeometry(gantryShape, {
+    depth: 4.4,
+    bevelEnabled: true,
+    bevelThickness: 0.28,
+    bevelSize: 0.22,
+    bevelSegments: 2,
+  });
+  gantryGeom.translate(0, 0, -2.2);
+  geometries.push(gantryGeom);
+  const gantryMesh = new THREE.Mesh(gantryGeom, landmarkStoneMat);
+  gantryMesh.castShadow = true;
+  archGroup.add(gantryMesh);
+
+  // Horizontal brushed titanium trim rails framing the illuminated start gantry
+  const railBeamGeom = new THREE.BoxGeometry(28.4, 0.52, 5.15);
+  geometries.push(railBeamGeom);
+  const botTrim = new THREE.Mesh(railBeamGeom, metalTrimMat);
+  botTrim.position.set(0, 15.02, 0);
+  const topTrim = new THREE.Mesh(railBeamGeom, metalTrimMat);
+  topTrim.position.set(0, 20.1, 0);
+  topTrim.scale.set(0.82, 1, 0.96);
+  archGroup.add(botTrim, topTrim);
+
+  // Glowing soffit light pods lining the underside of the overhead span
+  const soffitPodGeom = new THREE.CapsuleGeometry(0.45, 1.35, 5, 8);
+  soffitPodGeom.rotateZ(Math.PI * 0.5);
+  soffitPodGeom.scale(1, 0.45, 0.72);
+  geometries.push(soffitPodGeom);
+  for (let k = -3; k <= 3; k++) {
+    const pod = new THREE.Mesh(soffitPodGeom, k % 2 === 0 ? solidCyanMat : amberRailMat);
+    pod.position.set(k * 3.5, 14.72, 0);
+    archGroup.add(pod);
+  }
+
+  // Central spire crest cradling a glowing diamond octahedron beacon
+  const crestMastGeom = new THREE.CylinderGeometry(0.45, 2.25, 6.2, 6);
+  const beaconRaw = new THREE.OctahedronGeometry(2.15, 0);
+  const beaconGeom = tintCrystalGeometry(beaconRaw, 0xf59e0b, 0xfef08a);
+  beaconRaw.dispose();
+  const beaconRingGeom = new THREE.TorusGeometry(2.9, 0.22, 8, 24);
+  geometries.push(crestMastGeom, beaconGeom, beaconRingGeom);
+  const crestMast = new THREE.Mesh(crestMastGeom, darkAeroMat);
+  crestMast.position.set(0, 22.4, 0);
+  const beaconMesh = new THREE.Mesh(beaconGeom, crystalGlowMat);
+  beaconMesh.position.set(0, 28.0, 0);
+  beaconMesh.scale.set(0.88, 1.35, 0.88);
+  const beaconRing = new THREE.Mesh(beaconRingGeom, metalTrimMat);
+  beaconRing.position.set(0, 28.0, 0);
+  beaconRing.rotation.x = Math.PI * 0.5;
+  archGroup.add(crestMast, beaconMesh, beaconRing);
+
+  // Crisp Checkered Racing Banner mounted front & back with titanium frames
+  const bannerGeom = new THREE.PlaneGeometry(TRACK_WIDTH + 3.2, 4.4);
+  const bannerBackGeom = new THREE.BoxGeometry(TRACK_WIDTH + 3.8, 4.95, 0.35);
+  geometries.push(bannerGeom, bannerBackGeom);
+  const bannerMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: textures.finishBanner,
     emissive: 0xffffff,
     emissiveMap: textures.finishBanner,
-    emissiveIntensity: 0.25,
+    emissiveIntensity: 0.34,
+    roughness: 0.32,
+    metalness: 0.14,
     side: THREE.DoubleSide,
   });
   materials.push(bannerMat);
-  const bannerFront = new THREE.Mesh(bannerGeom, bannerMat);
-  bannerFront.position.set(0, 14.5, 3.6);
-  const bannerBack = new THREE.Mesh(bannerGeom, bannerMat);
-  bannerBack.position.set(0, 14.5, -2.0);
-  archGroup.add(bannerFront, bannerBack);
+  for (const zSign of [1, -1]) {
+    const bFrame = new THREE.Mesh(bannerBackGeom, darkAeroMat);
+    bFrame.position.set(0, 17.55, zSign * 2.58);
+    const bFace = new THREE.Mesh(bannerGeom, bannerMat);
+    bFace.position.set(0, 17.55, zSign * 2.8);
+    archGroup.add(bFrame, bFace);
+  }
 
   archGroup.applyMatrix4(frameToMatrix(startFrame));
   archGroup.name = 'StartFinishGate';
   group.add(archGroup);
 
-  // --- 6b. Flanking Voxel Spectator / Pit Grandstand Pavilions along Start Straight ---
-  const standStoneGrid = new VoxelGrid();
-  const standGlowGrid = new VoxelGrid();
-  // Stepped cantilevered pit deck with tiered seating, awnings, and crystal braziers
-  for (let z = -10; z <= 10; z++) {
-    for (let x = 0; x <= 6; x++) {
-      // Base platform extending slightly under road shoulder
-      standStoneGrid.set(x, -1, z, x % 2 === 0 ? 0x3b4868 : 0x2f3b57);
-      standStoneGrid.set(x, 0, z, 0x4f6082);
-      // Tapered floating rock support underside
-      if (x >= 1 && x <= 5 && Math.abs(z) <= 8) {
-        const drop = 2 + Math.round((3 - Math.abs(x - 3)) * 0.9 + (8 - Math.abs(z)) * 0.25);
-        for (let y = -2; y >= -drop; y--) {
-          standStoneGrid.set(x, y, z, y % 2 === 0 ? 0x2a344f : 0x364361);
-        }
-      }
-      // Tiered voxel bleachers stepping upward away from track
-      if (x >= 2 && x <= 5 && Math.abs(z) <= 8) {
-        const seatH = x - 1;
-        for (let y = 1; y <= seatH; y++) {
-          standStoneGrid.set(x, y, z, y === seatH ? 0x7385a8 : 0x435170);
-        }
-      }
-    }
-    // Overhanging roof awning supported on corner pillars
-    if (Math.abs(z) <= 9) {
-      for (let x = 2; x <= 6; x++) {
-        standStoneGrid.set(x, 8, z, x === 2 ? 0x627499 : 0x344261);
-      }
-      if (z % 3 === 0) {
-        standGlowGrid.set(2, 7, z, z % 6 === 0 ? 0x38e8ff : 0xfbbf24);
-      }
-    }
-    // Front railing accent lights
-    if (z % 4 === 0 && Math.abs(z) <= 8) {
-      standGlowGrid.set(0, 1, z, 0x22d3ee);
-    }
-  }
-  // Support roof pillars & bottom anchor crystal
-  for (const pz of [-8, 0, 8]) {
-    for (let y = 1; y <= 7; y++) {
-      standStoneGrid.set(5, y, pz, 0x526487);
-    }
-  }
-  standGlowGrid.set(3, -8, 0, 0x22d3ee);
-  standGlowGrid.set(3, -9, 0, 0xa5f3fc);
+  // --- 6b. Sculpted Mid-Poly Spectator / Pit Grandstand Pavilions ---
+  const standLen = 30.0;
+  const deckSlabShape = new THREE.Shape();
+  deckSlabShape.moveTo(-0.5, -1.35);
+  deckSlabShape.lineTo(10.8, -1.15);
+  deckSlabShape.lineTo(11.4, -0.35);
+  deckSlabShape.lineTo(11.0, 0.35);
+  deckSlabShape.lineTo(-0.4, 0.35);
+  deckSlabShape.closePath();
+  const deckSlabGeom = new THREE.ExtrudeGeometry(deckSlabShape, {
+    depth: standLen,
+    bevelEnabled: true,
+    bevelThickness: 0.25,
+    bevelSize: 0.18,
+    bevelSegments: 2,
+  });
+  deckSlabGeom.translate(0, 0, -standLen * 0.5);
 
-  const standStoneGeom = buildVoxelGeometry(standStoneGrid, 1.5, false);
-  const standGlowGeom = buildVoxelGeometry(standGlowGrid, 1.5, true);
-  geometries.push(standStoneGeom, standGlowGeom);
+  const standKeelGeom = new THREE.CylinderGeometry(4.6, 0.9, 8.2, 6);
+  const standAnchorGeom = createCrystalShardGeometry(1.1, 4.8, 0x0891b2, 0xa5f3fc, true);
+  const tierGeom = new THREE.BoxGeometry(2.1, 1.15, standLen - 2.6);
+  const tierRailGeom = new THREE.CylinderGeometry(0.11, 0.11, standLen - 2.2, 6);
+  tierRailGeom.rotateX(Math.PI * 0.5);
+  const canopyShape = new THREE.Shape();
+  canopyShape.moveTo(0.8, 10.6);
+  canopyShape.lineTo(11.6, 9.2);
+  canopyShape.lineTo(12.2, 9.65);
+  canopyShape.lineTo(11.2, 10.15);
+  canopyShape.lineTo(0.4, 11.45);
+  canopyShape.lineTo(-0.2, 11.0);
+  canopyShape.closePath();
+  const canopyGeom = new THREE.ExtrudeGeometry(canopyShape, {
+    depth: standLen + 1.0,
+    bevelEnabled: true,
+    bevelThickness: 0.22,
+    bevelSize: 0.14,
+    bevelSegments: 2,
+  });
+  canopyGeom.translate(0, 0, -(standLen + 1.0) * 0.5);
+  const standPillarGeom = new THREE.CylinderGeometry(0.32, 0.44, 10.2, 8);
+  const edgeStripGeom = new THREE.CapsuleGeometry(0.16, standLen - 1.2, 4, 8);
+  edgeStripGeom.rotateX(Math.PI * 0.5);
+
+  geometries.push(
+    deckSlabGeom,
+    standKeelGeom,
+    standAnchorGeom,
+    tierGeom,
+    tierRailGeom,
+    canopyGeom,
+    standPillarGeom,
+    edgeStripGeom
+  );
 
   for (const side of [-1, 1]) {
     const sf = sampleTrackAt(side < 0 ? 0.024 : 0.056);
     const sGroup = new THREE.Group();
-    const sm = new THREE.Mesh(standStoneGeom, voxVertexMat);
-    sm.castShadow = true;
-    sm.receiveShadow = true;
-    const gm = new THREE.Mesh(standGlowGeom, voxGlowMat);
-    sGroup.add(sm, gm);
+
+    const slab = new THREE.Mesh(deckSlabGeom, landmarkStoneMat);
+    slab.receiveShadow = true;
+    const keel = new THREE.Mesh(standKeelGeom, darkAeroMat);
+    keel.position.set(5.4, -5.2, 0);
+    keel.scale.set(0.92, 1, 2.2);
+    const anchor = new THREE.Mesh(standAnchorGeom, crystalGlowMat);
+    anchor.position.set(5.4, -11.4, 0);
+    sGroup.add(slab, keel, anchor);
+
+    // 4 smooth tiered spectator seating decks with metallic handrails
+    for (let tier = 0; tier < 4; tier++) {
+      const seat = new THREE.Mesh(tierGeom, tier % 2 === 0 ? landmarkSeatMat : landmarkStoneMat);
+      seat.position.set(2.3 + tier * 2.05, 0.85 + tier * 1.12, 0);
+      const rail = new THREE.Mesh(tierRailGeom, metalTrimMat);
+      rail.position.set(1.32 + tier * 2.05, 1.55 + tier * 1.12, 0);
+      sGroup.add(seat, rail);
+    }
+
+    // Trackside glowing light rail strip along front coping edge & roof leading edge
+    const frontStrip = new THREE.Mesh(edgeStripGeom, solidCyanMat);
+    frontStrip.position.set(0.15, 0.72, 0);
+    const roofStrip = new THREE.Mesh(edgeStripGeom, side < 0 ? solidCyanMat : amberRailMat);
+    roofStrip.position.set(0.15, 10.9, 0);
+    sGroup.add(frontStrip, roofStrip);
+
+    // Swept aerodynamic canopy + angled brushed titanium columns
+    const canopy = new THREE.Mesh(canopyGeom, landmarkStoneMat);
+    canopy.castShadow = true;
+    sGroup.add(canopy);
+    for (const pz of [-11.5, -3.8, 3.8, 11.5]) {
+      const col = new THREE.Mesh(standPillarGeom, metalTrimMat);
+      col.position.set(9.6, 4.95, pz);
+      col.rotation.z = -0.14;
+      sGroup.add(col);
+    }
+
     if (side < 0) {
-      sGroup.scale.x = -1; // mirror toward left side of deck
+      sGroup.rotation.y = Math.PI; // positive-determinant mirror toward left side of deck
     }
     sGroup.applyMatrix4(frameToMatrix(sf));
     sGroup.position.addScaledVector(
       new THREE.Vector3(sf.binormal.x, sf.binormal.y, sf.binormal.z),
-      side * (halfW + 1.8)
+      side * (halfW + 1.45)
     );
     group.add(sGroup);
   }
@@ -1000,106 +1199,218 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     group.add(cable);
   }
 
-  // --- 7. Cathedral-Scale Crystal Tunnel Arches along High Scenic Ridge (t = 0.56 .. 0.675) ---
-  const archStoneGrid = new VoxelGrid();
-  const archCrystalGrid = new VoxelGrid();
-  const archVS = 1.45;
-  const crystalColors = [0x22d3ee, 0xc084fc, 0xf43f5e, 0x34d399, 0xfbbf24];
+  // --- 7. Sculpted Mid-Poly Crystal Tunnel Arches along High Scenic Ridge (t = 0.562 .. 0.678) ---
+  const crystalColors = [
+    { base: 0x0891b2, tip: 0x67e8f9 },
+    { base: 0x7e22ce, tip: 0xd8b4fe },
+    { base: 0xbe123c, tip: 0xfda4af },
+    { base: 0x059669, tip: 0x6ee7b7 },
+    { base: 0xd97706, tip: 0xfef08a },
+  ];
 
-  // Build reusable solid, continuous stepped voxel vaulted rib seated snug on road shoulders
-  const archSpanX = 9.0; // ±13.05m from centerline (just outside 11m road half-width)
-  const archHeightY = 11.4;
-  for (let angleIdx = 0; angleIdx <= 60; angleIdx++) {
-    const a = (angleIdx / 60) * Math.PI;
-    const rx = Math.round(Math.cos(a) * archSpanX);
-    const ry = Math.round(Math.sin(a) * archHeightY) + 2;
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dz = -1; dz <= 1; dz++) {
-        // Taper top thickness slightly for a refined gothic arch profile
-        if (Math.abs(dz) === 1 && ry > archHeightY && Math.abs(dx) === 1) continue;
-        archStoneGrid.set(rx + dx, ry, dz, (rx + ry) % 2 === 0 ? 0x354461 : 0x4b5d82);
-      }
-    }
-    if (angleIdx >= 9 && angleIdx <= 51 && angleIdx % 6 === 0) {
-      const cHex = crystalColors[(angleIdx / 6) % crystalColors.length];
-      const inX = Math.round(Math.cos(a) * (archSpanX - 1.6));
-      const inY = Math.round(Math.sin(a) * (archHeightY - 1.6)) + 2;
-      archCrystalGrid.set(inX, inY, 0, cHex);
-      archCrystalGrid.set(inX, inY - 1, 0, cHex);
-      if (angleIdx % 12 === 0) {
-        archCrystalGrid.set(inX, inY - 2, 0, cHex);
-        archCrystalGrid.set(inX + (rx > 0 ? -1 : 1), inY - 1, 0, cHex);
-      }
-    }
+  // Smooth gothic-elliptical vaulted arch rib with beveled metallic fascia
+  const archOuterX = 14.35;
+  const archInnerX = 12.6;
+  const archOuterY = 18.8;
+  const archInnerY = 16.5;
+  const archShape = new THREE.Shape();
+  const aSteps = 32;
+  for (let i = 0; i <= aSteps; i++) {
+    const a = (i / aSteps) * Math.PI;
+    const peak = Math.pow(Math.sin(a), 0.92);
+    const x = Math.cos(a) * archOuterX;
+    const y = 1.6 + peak * archOuterY;
+    if (i === 0) archShape.moveTo(x, y);
+    else archShape.lineTo(x, y);
   }
-  // Compact anchor base pedestals flush with deck shoulders
-  for (const s of [-1, 1]) {
-    for (let y = -2; y <= 3; y++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        for (let dz = -1; dz <= 1; dz++) {
-          archStoneGrid.set(Math.round(s * archSpanX) + dx, y, dz, y <= 0 ? 0x2a344c : 0x405173);
-        }
-      }
-    }
+  for (let i = aSteps; i >= 0; i--) {
+    const a = (i / aSteps) * Math.PI;
+    const peak = Math.pow(Math.sin(a), 0.92);
+    const x = Math.cos(a) * archInnerX;
+    const y = 1.6 + peak * archInnerY;
+    archShape.lineTo(x, y);
   }
-  const ribStoneGeom = buildVoxelGeometry(archStoneGrid, archVS, false);
-  const ribCrysGeom = buildVoxelGeometry(archCrystalGrid, archVS, true);
-  geometries.push(ribStoneGeom, ribCrysGeom);
+  archShape.closePath();
+  const ribStoneGeom = new THREE.ExtrudeGeometry(archShape, {
+    depth: 1.9,
+    bevelEnabled: true,
+    bevelThickness: 0.24,
+    bevelSize: 0.16,
+    bevelSegments: 2,
+  });
+  ribStoneGeom.translate(0, 0, -0.95);
+
+  // Inner metallic accent arch flange
+  const flangeShape = new THREE.Shape();
+  for (let i = 0; i <= aSteps; i++) {
+    const a = (i / aSteps) * Math.PI;
+    const peak = Math.pow(Math.sin(a), 0.92);
+    const x = Math.cos(a) * (archInnerX + 0.15);
+    const y = 1.6 + peak * (archInnerY + 0.15);
+    if (i === 0) flangeShape.moveTo(x, y);
+    else flangeShape.lineTo(x, y);
+  }
+  for (let i = aSteps; i >= 0; i--) {
+    const a = (i / aSteps) * Math.PI;
+    const peak = Math.pow(Math.sin(a), 0.92);
+    const x = Math.cos(a) * (archInnerX - 0.35);
+    const y = 1.6 + peak * (archInnerY - 0.35);
+    flangeShape.lineTo(x, y);
+  }
+  flangeShape.closePath();
+  const ribFlangeGeom = new THREE.ExtrudeGeometry(flangeShape, {
+    depth: 2.3,
+    bevelEnabled: true,
+    bevelThickness: 0.1,
+    bevelSize: 0.08,
+    bevelSegments: 1,
+  });
+  ribFlangeGeom.translate(0, 0, -1.15);
+
+  // Chamfered anchor pedestals seated flush on deck shoulders
+  const pedGeom = new THREE.CylinderGeometry(1.75, 2.25, 4.6, 6);
+  geometries.push(ribStoneGeom, ribFlangeGeom, pedGeom);
+
+  // Pre-build reusable faceted crystal cluster geometry along inner arch curve
+  const ribCrysParts: THREE.BufferGeometry[] = [];
+  const crysDummy = new THREE.Object3D();
+  const clusterAngles = [0.22, 0.36, 0.5, 0.64, 0.78];
+  for (let ci = 0; ci < clusterAngles.length; ci++) {
+    const a = clusterAngles[ci] * Math.PI;
+    const palette = crystalColors[ci % crystalColors.length];
+    const cx = Math.cos(a) * (archInnerX - 0.18);
+    const cy = 1.6 + Math.pow(Math.sin(a), 0.92) * (archInnerY - 0.18);
+    const inwardAngle = a + Math.PI * 0.5; // points toward track center
+
+    const mainShard = createCrystalShardGeometry(0.68, 3.6, palette.base, palette.tip, false);
+    crysDummy.position.set(cx, cy, 0);
+    crysDummy.rotation.set(0, 0, inwardAngle);
+    crysDummy.scale.set(1, 1, 1);
+    crysDummy.updateMatrix();
+    mainShard.applyMatrix4(crysDummy.matrix);
+    ribCrysParts.push(mainShard);
+
+    const sideShard = createCrystalShardGeometry(0.42, 2.25, palette.base, 0xffffff, false);
+    crysDummy.position.set(cx, cy, 0.72);
+    crysDummy.rotation.set(0.28, 0, inwardAngle + 0.35);
+    crysDummy.updateMatrix();
+    sideShard.applyMatrix4(crysDummy.matrix);
+    ribCrysParts.push(sideShard);
+  }
+  const ribCrysGeom = mergeGeometries(ribCrysParts, false);
+  ribCrysParts.forEach((g) => g.dispose());
+  if (ribCrysGeom) geometries.push(ribCrysGeom);
 
   const tunnelStart = 0.562;
   const tunnelEnd = 0.678;
   const ribCountTunnel = 14;
+  const spinePts: THREE.Vector3[] = [];
   for (let i = 0; i < ribCountTunnel; i++) {
     const t = tunnelStart + (i / (ribCountTunnel - 1)) * (tunnelEnd - tunnelStart);
     const f = sampleTrackAt(t);
     const rGroup = new THREE.Group();
-    const sm = new THREE.Mesh(ribStoneGeom, voxVertexMat);
+    const sm = new THREE.Mesh(ribStoneGeom, landmarkStoneMat);
     sm.castShadow = true;
     sm.receiveShadow = true;
-    const cm = new THREE.Mesh(ribCrysGeom, voxGlowMat);
-    rGroup.add(sm, cm);
+    const fm = new THREE.Mesh(ribFlangeGeom, metalTrimMat);
+    rGroup.add(sm, fm);
+
+    for (const s of [-1, 1]) {
+      const ped = new THREE.Mesh(pedGeom, darkAeroMat);
+      ped.position.set(s * 13.4, 0.1, 0);
+      rGroup.add(ped);
+    }
+    if (ribCrysGeom) {
+      const cm = new THREE.Mesh(ribCrysGeom, crystalGlowMat);
+      rGroup.add(cm);
+    }
     rGroup.applyMatrix4(frameToMatrix(f));
     group.add(rGroup);
+
+    spinePts.push(
+      new THREE.Vector3(
+        f.position.x + f.normal.x * (archOuterY + 1.45),
+        f.position.y + f.normal.y * (archOuterY + 1.45),
+        f.position.z + f.normal.z * (archOuterY + 1.45)
+      )
+    );
   }
 
-  // --- 8. Floating Under-Deck Anchor Pylons with Inverted Crystal Cores ---
-  const pylonStoneGrid = new VoxelGrid();
-  const pylonGlowGrid = new VoxelGrid();
-  for (let y = 0; y >= -12; y--) {
-    const r = y > -3 ? 2 : y > -8 ? 1 : 0;
-    for (let dx = -r; dx <= r; dx++) {
-      for (let dz = -r; dz <= r; dz++) {
-        if (Math.abs(dx) === r && Math.abs(dz) === r && r >= 2) continue;
-        pylonStoneGrid.set(dx, y, dz, y % 3 === 0 ? 0x4b5b7a : 0x28334d);
-      }
-    }
+  // Sleek continuous glowing crown spine connecting the crystal cathedral arches
+  if (spinePts.length > 2) {
+    const spineCurve = new THREE.CatmullRomCurve3(spinePts);
+    const spineGeom = new THREE.TubeGeometry(spineCurve, 48, 0.32, 8, false);
+    geometries.push(spineGeom);
+    const spineMesh = new THREE.Mesh(spineGeom, solidCyanMat);
+    spineMesh.name = 'CrystalTunnelSpine';
+    group.add(spineMesh);
   }
-  // Glowing inverted crystal thruster spike beneath each pylon
-  pylonGlowGrid.set(0, -13, 0, 0x22d3ee);
-  pylonGlowGrid.set(0, -14, 0, 0x67e8f9);
-  pylonGlowGrid.set(0, -15, 0, 0xa5f3fc);
-  pylonGlowGrid.set(1, -12, 0, 0x06b6d4);
-  pylonGlowGrid.set(-1, -12, 0, 0x06b6d4);
-  pylonGlowGrid.set(0, -12, 1, 0x06b6d4);
-  pylonGlowGrid.set(0, -12, -1, 0x06b6d4);
 
-  const pylonStoneGeom = buildVoxelGeometry(pylonStoneGrid, 2.0, false);
-  const pylonGlowGeom = buildVoxelGeometry(pylonGlowGrid, 2.0, true);
-  geometries.push(pylonStoneGeom, pylonGlowGeom);
+  // --- 8. Sculpted Mid-Poly Under-Deck Stabilizer Pylons with Inverted Crystal Thruster Clusters ---
+  const pylonProfile = [
+    new THREE.Vector2(0.45, -18.5),
+    new THREE.Vector2(1.45, -15.5),
+    new THREE.Vector2(2.65, -9.0),
+    new THREE.Vector2(3.65, -4.0),
+    new THREE.Vector2(4.45, -1.2),
+    new THREE.Vector2(4.85, 0.4),
+    new THREE.Vector2(0.0, 0.4),
+  ];
+  const pylonHullGeom = new THREE.LatheGeometry(pylonProfile, 8);
+  const pylonRingGeom = new THREE.CylinderGeometry(4.2, 4.2, 0.85, 8);
+  const pylonLowerRingGeom = new THREE.CylinderGeometry(2.95, 2.95, 0.72, 8);
+  const pylonFinGeom = new THREE.BoxGeometry(0.55, 8.8, 2.2);
+  geometries.push(pylonHullGeom, pylonRingGeom, pylonLowerRingGeom, pylonFinGeom);
+
+  // Faceted inverted crystal thruster cluster (1 tall center core + 4 angled outer shards)
+  const pylonCrysParts: THREE.BufferGeometry[] = [];
+  const pMain = createCrystalShardGeometry(1.85, 9.2, 0x0891b2, 0xe0f2fe, true);
+  crysDummy.position.set(0, -23.0, 0);
+  crysDummy.rotation.set(0, 0, 0);
+  crysDummy.scale.set(1, 1, 1);
+  crysDummy.updateMatrix();
+  pMain.applyMatrix4(crysDummy.matrix);
+  pylonCrysParts.push(pMain);
+  for (let s = 0; s < 4; s++) {
+    const ang = (s / 4) * Math.PI * 2;
+    const shard = createCrystalShardGeometry(0.95, 5.4, 0x06b6d4, 0x67e8f9, true);
+    crysDummy.position.set(Math.cos(ang) * 1.65, -19.8, Math.sin(ang) * 1.65);
+    crysDummy.rotation.set(Math.sin(ang) * 0.25, ang, -Math.cos(ang) * 0.25);
+    crysDummy.updateMatrix();
+    shard.applyMatrix4(crysDummy.matrix);
+    pylonCrysParts.push(shard);
+  }
+  const pylonGlowGeom = mergeGeometries(pylonCrysParts, false);
+  pylonCrysParts.forEach((g) => g.dispose());
+  if (pylonGlowGeom) geometries.push(pylonGlowGeom);
 
   const pylonTValues = [0.08, 0.16, 0.24, 0.32, 0.42, 0.5, 0.71, 0.78, 0.85, 0.92];
   for (const t of pylonTValues) {
     const f = sampleTrackAt(t);
     const pGroup = new THREE.Group();
-    const pm = new THREE.Mesh(pylonStoneGeom, voxVertexMat);
-    const gm = new THREE.Mesh(pylonGlowGeom, voxGlowMat);
-    pGroup.add(pm, gm);
+    const hull = new THREE.Mesh(pylonHullGeom, landmarkStoneMat);
+    const rTop = new THREE.Mesh(pylonRingGeom, metalTrimMat);
+    rTop.position.y = -2.2;
+    const rLow = new THREE.Mesh(pylonLowerRingGeom, metalTrimMat);
+    rLow.position.y = -9.6;
+    pGroup.add(hull, rTop, rLow);
+    for (let k = 0; k < 4; k++) {
+      const fin = new THREE.Mesh(pylonFinGeom, darkAeroMat);
+      const ang = (k / 4) * Math.PI * 2 + Math.PI * 0.25;
+      fin.position.set(Math.cos(ang) * 2.9, -7.2, Math.sin(ang) * 2.9);
+      fin.rotation.y = -ang + Math.PI * 0.5;
+      pGroup.add(fin);
+    }
+    if (pylonGlowGeom) {
+      const gm = new THREE.Mesh(pylonGlowGeom, crystalGlowMat);
+      pGroup.add(gm);
+      animatedCrystals.push(gm);
+    }
     pGroup.position.set(
-      f.position.x - f.normal.x * (TRACK_DECK_THICKNESS + 0.5),
-      f.position.y - f.normal.y * (TRACK_DECK_THICKNESS + 0.5),
-      f.position.z - f.normal.z * (TRACK_DECK_THICKNESS + 0.5)
+      f.position.x - f.normal.x * (TRACK_DECK_THICKNESS + 0.3),
+      f.position.y - f.normal.y * (TRACK_DECK_THICKNESS + 0.3),
+      f.position.z - f.normal.z * (TRACK_DECK_THICKNESS + 0.3)
     );
-    animatedCrystals.push(gm);
     group.add(pGroup);
   }
 
@@ -1281,18 +1592,25 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
   boostPadsMesh.renderOrder = 3;
   group.add(boostPadsMesh);
 
-  // Merge static voxel track props & tethers to collapse ~40 draw calls to 3!
+  // Safely merge homogeneous static prop batches (normalizing indexed/UV differences cleanly)
   const trackSkip = new Set<THREE.Object3D>(animatedCrystals);
   group.updateMatrixWorld(true);
   const mergeTrackBatch = (name: string, mat: THREE.Material, castShadow: boolean, receiveShadow: boolean) => {
     const geoms: THREE.BufferGeometry[] = [];
     const toRemove: THREE.Mesh[] = [];
+    let refSig: string | null = null;
     group.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh) || obj instanceof THREE.InstancedMesh) return;
       if (trackSkip.has(obj) || obj.material !== mat) return;
-      // Avoid flipping winding on mirrored left grandstand (scale.x = -1)
       if (obj.matrixWorld.determinant() < 0) return;
-      const g = obj.geometry.clone();
+      const g = obj.geometry.index ? obj.geometry.toNonIndexed() : obj.geometry.clone();
+      const sig = Object.keys(g.attributes).sort().join(',');
+      if (refSig === null) {
+        refSig = sig;
+      } else if (sig !== refSig) {
+        g.dispose();
+        return;
+      }
       g.applyMatrix4(obj.matrixWorld);
       geoms.push(g);
       toRemove.push(obj);
@@ -1313,8 +1631,7 @@ export function buildRaceTrack(textures: ProceduralTextureSet): TrackBuildResult
     mesh.receiveShadow = receiveShadow;
     group.add(mesh);
   };
-  mergeTrackBatch('TrackPropsStoneBatch', voxVertexMat, true, true);
-  mergeTrackBatch('TrackPropsGlowBatch', voxGlowMat, false, false);
+  mergeTrackBatch('TrackPropsGlowBatch', crystalGlowMat, false, false);
   mergeTrackBatch('TrackTethersBatch', tetherMat, false, false);
 
   const update = (time: number) => {
